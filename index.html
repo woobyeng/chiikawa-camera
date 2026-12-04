@@ -7,7 +7,7 @@
 select{background:#443940;color:white;border:0;border-radius:16px;padding:8px;font:inherit;font-size:14px}#pause{padding:8px 12px}#shutter.recording:before{width:24px;height:24px;margin:auto;border-radius:5px;background:#ff6777}#take{font-size:14px;padding:7px}</style>
 <main><header><h1>치이카와 사진관</h1><button id="camera">카메라 켜기</button></header>
 <div id="frame"><canvas id="scene" aria-label="치이카와를 드래그해서 위치를 옮기는 촬영 화면"></canvas></div>
-<div class="bar"><label for="action">동작</label><select id="action"><option value="sway">갸우뚱 인사</option><option value="hop">깡충 뛰기</option></select><button id="pause" aria-pressed="false">멈추기</button></div>
+<div class="bar"><select id="character" aria-label="캐릭터"><option value="chiikawa">치이카와</option><option value="usagi">우사기</option><option value="hachiware">하치와레</option></select><select id="action"><option value="sway">갸우뚱 인사</option><option value="hop">깡충 뛰기</option></select><button id="pause" aria-pressed="false">멈추기</button></div>
 <div class="bar"><select id="take" aria-label="촬영 방식"><option value="photo">사진</option><option value="movie">동영상</option></select><label for="scale">캐릭터 크기</label><input id="scale" type="range" min="8" max="76" value="36"></div>
 <p id="notice" role="status">카메라를 켜거나 사진을 불러오세요.</p>
 <footer><label class="pick" for="file">사진 불러오기</label><input id="file" type="file" accept="image/*"><button id="shutter" aria-label="치이카와와 사진 찍기" disabled></button><button id="flip" disabled>카메라 전환</button></footer></main>
@@ -19,13 +19,14 @@ const el=id=>document.getElementById(id);
 const canvas=el('scene'),ctx=canvas.getContext('2d'),video=el('video'),sticker=new Image();
 let recorder=null, recordingStart=0, finalizing=false;
 let photo=null,stream=null,facing='environment',mirrored=false,mode='empty',sequence=0,shotBlob=null,shotURL='',raf=0;
+let cameraZoom=1;
 let center={x:.5,y:.62},size=.36;
 const points=new Map();
 let gesture=null;
 function notice(t){el('notice').textContent=t}
 function dimensions(){return {w:canvas.width,h:canvas.height}}
 function stickerRect(w,h){
- const sw=Math.min(w,h)*size,sh=sw*sticker.height/sticker.width;
+ const sw=Math.min(w,h)*size,sh=sw*currentArt().height/currentArt().width;
  return {x:center.x*w-sw/2,y:center.y*h-sh/2,w:sw,h:sh};
 }
 function constrain(){
@@ -36,20 +37,74 @@ function constrain(){
 }
 let paused=matchMedia('(prefers-reduced-motion: reduce)').matches;
 let elapsed=0,start=performance.now(),shown=0;
+// Cache each drawing once so preview, JPEG and video use the same artwork.
+function companion(name){
+ const rabbit=name==='usagi',art=document.createElement('canvas');
+ art.width=540;art.height=rabbit?744:606;
+ const g=art.getContext('2d');g.scale(3,3);g.translate(0,rabbit?46:0);
+ const ink='#181416',fur=rabbit?'#fff1b8':'#fff',blue='#85b8dc';
+ g.lineJoin=g.lineCap='round';
+ function path(d,fill,stroke=ink,width=4.5){
+  const shape=new Path2D(d);
+  if(fill){g.fillStyle=fill;g.fill(shape)}
+  if(stroke){g.strokeStyle=stroke;g.lineWidth=width;g.stroke(shape)}
+ }
+ function oval(x,y,w,h,color){
+  g.beginPath();g.ellipse(x,y,w,h,0,0,Math.PI*2);g.fillStyle=color;g.fill()
+ }
+ const ears=rabbit?'C31 10 34 -43 49 -43 C63 -44 64 -7 60 13 Q90 6 116 13 C113 -8 116 -43 132 -43 C147 -42 145 -3 137 24':'L33 5 Q34 0 39 3 L65 16 Q90 9 116 16 L143 3 Q148 1 149 7 L149 35';
+ const outline='M25 127 C-6 99 -3 48 34 24 '+ears+' C179 50 189 100 154 127 Q166 151 155 157 Q149 159 145 149 Q144 178 112 184 Q113 199 101 199 Q91 199 91 187 L86 187 Q85 199 74 199 Q65 199 66 184 Q35 179 33 151 Q26 162 21 154 Q17 146 25 127 Z';
+ path(outline,fur);
+ if(!rabbit){
+  g.save();g.clip(new Path2D(outline));
+  path('M0 -6 H180 V65 Q156 54 143 53 Q111 49 91 24 Q70 50 42 53 Q20 56 0 65Z',blue,null);g.restore();path(outline,null);
+  path('M23 97 l-13 -3 M23 105 l-11 3 M157 97 l13 -3 M157 105 l11 3',null,ink,2.5)
+ }else{
+  oval(49,-16,5,19,'#f5c9ad');oval(131,-16,5,19,'#f5c9ad')
+ }
+ for(const x of [42,138]){
+  oval(x,94,15,11,'#ffb9c9');
+  for(const dx of [-7,0,7])path('M'+(x+dx+1)+' 91 l-2 5',null,ink,2.8)
+ }
+ path('M58 55 q5 -4 11 -3 M111 52 q7 -1 12 3',null,ink,3.3);
+ for(const x of [64,115]){oval(x,78,5,6,ink);oval(x-1,76,1.6,1.6,'white')}
+ path('M79 91 q5 8 11 0 q5 8 11 0 M85 96 q5 15 11 0',null,ink,3.7);
+ return art
+}
+const companions={usagi:companion('usagi'),hachiware:companion('hachiware')};
+function currentArt(){return companions[el('character').value]||sticker}
+el('character').onchange=()=>{constrain();draw()};
+const headFrames=new Map();
 function drawSprite(r,time){
- const action=el('action').value,art=sticker;
- const beat=time%2.5;
- const flight=action==='hop'&&beat>.3&&beat<.95?(beat-.3)/.65:0;
- const jump=4*flight*(1-flight);
- const squash=action==='hop'? .08*Math.max(0,1-Math.abs(beat-.2)/.12)+.06*Math.max(0,1-Math.abs(beat-1.03)/.1):0;
- const tilt=action==='sway'?.105*Math.sin(time*2.7):0;
- const stretch=.009*Math.sin(time*3)+.035*jump-squash;
- const w=r.w*(1-stretch*.55),h=r.h*(1+stretch);
- const boxW=Math.abs(w*Math.cos(tilt))+Math.abs(h*Math.sin(tilt));
- const boxH=Math.abs(h*Math.cos(tilt))+Math.abs(w*Math.sin(tilt));
- const x=Math.min(canvas.width-boxW/2,Math.max(boxW/2,r.x+r.w/2));
- const y=Math.min(canvas.height-boxH/2,Math.max(boxH/2,r.y+r.h-h/2-jump*r.h*.17));
- ctx.save();ctx.translate(x,y);ctx.rotate(tilt);ctx.drawImage(art,-w/2,-h/2,w,h);ctx.restore();
+ const art=currentArt(),beat=time%2.5;
+ if(el('action').value==='sway'){
+  // Deform around the neck. Below the neck the transform is exactly identity.
+  const frame=Math.round(Math.sin(time*2.7)*10);
+  const key=el('character').value+'/'+frame;
+  if(!headFrames.has(key)){
+   const layer=document.createElement('canvas');
+   const w=320,h=Math.round(w*art.height/art.width),pad=32;
+   layer.width=w+2*pad;layer.height=h+2*pad;
+   const g=layer.getContext('2d'),neck=Math.round(h*(art===companions.usagi?.715:.65));
+   g.translate(pad+w/2,pad);
+   for(let y=-pad;y<neck;y+=2){
+    const t=Math.min(1,(neck-y)/(h*.16));
+    g.save();g.beginPath();g.rect(-w/2-pad,y,w+2*pad,Math.min(2,neck-y));g.clip();
+    g.translate(0,neck);g.rotate(frame*.012*t*t*(3-2*t));
+    g.drawImage(art,-w/2,-neck,w,h);g.restore()
+   }
+   g.save();g.beginPath();g.rect(-w/2,neck,w,h-neck);g.clip();
+   g.drawImage(art,-w/2,0,w,h);g.restore();
+   headFrames.set(key,layer)
+  }
+  const layer=headFrames.get(key),k=r.w/320;
+  ctx.drawImage(layer,r.x-32*k,r.y-32*k,layer.width*k,layer.height*k);
+  return
+ }
+ const f=beat>.3&&beat<.95?(beat-.3)/.65:0,jump=4*f*(1-f);
+ const squash=.08*Math.max(0,1-Math.abs(beat-.2)/.12)+.06*Math.max(0,1-Math.abs(beat-1.03)/.1);
+ const h=r.h*(1+.035*jump-squash),w=r.w*(1+squash*.55);
+ ctx.drawImage(art,r.x+(r.w-w)/2,Math.max(0,r.y+r.h-h-jump*r.h*.17),w,h)
 }
 function syncPause(){el('pause').textContent=paused?'재생':'멈추기';el('pause').setAttribute('aria-pressed',String(paused))}
 el('pause').onclick=()=>{elapsed=shown;start=performance.now();paused=!paused;syncPause();draw()};
@@ -60,7 +115,7 @@ function draw(){
  const src=mode==='camera'?video:photo;
  const iw=src&&(src.videoWidth||src.naturalWidth),ih=src&&(src.videoHeight||src.naturalHeight);
  ctx.fillStyle='#66545e';ctx.fillRect(0,0,w,h);
- if(iw&&ih){const z=Math.max(w/iw,h/ih);ctx.save();if(mode==='camera'&&mirrored){ctx.translate(w,0);ctx.scale(-1,1)}
+ if(iw&&ih){const z=Math.max(w/iw,h/ih)*(mode==='camera'?cameraZoom:1);ctx.save();if(mode==='camera'&&mirrored){ctx.translate(w,0);ctx.scale(-1,1)}
  ctx.drawImage(src,(w-iw*z)/2,(h-ih*z)/2,iw*z,ih*z);ctx.restore()}
  if(sticker.naturalWidth){const r=stickerRect(w,h);shown=paused?elapsed:elapsed+(performance.now()-start)/1000;drawSprite(r,Math.floor(shown*24)/24)}
  el('shutter').disabled=finalizing||!(iw&&ih&&sticker.naturalWidth);
@@ -82,25 +137,26 @@ async function startCamera(next){
  candidate=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:next},width:{ideal:1920},height:{ideal:1080}},audio:false});
  if(id!==sequence){candidate.getTracks().forEach(t=>t.stop());return}
  stream=candidate;video.srcObject=stream;await video.play();if(id!==sequence)return;
- facing=stream.getVideoTracks()[0].getSettings().facingMode||next;mirrored=facing==='user';mode='camera';el('flip').disabled=false;
- el('camera').textContent='카메라 다시 켜기';notice('치이카와를 끌어서 놓고 촬영하세요.');
+ facing=stream.getVideoTracks()[0].getSettings().facingMode||next;cameraZoom=1;mirrored=facing==='user';mode='camera';el('flip').disabled=false;
+ el('camera').textContent='카메라 다시 켜기';notice('두 손가락으로 카메라를 확대·축소하세요.');
  }catch(e){if(id!==sequence)return;stop();mode=photo?'photo':'empty';draw();
  notice(e.name==='NotAllowedError'?'카메라 권한을 허용하거나 사진을 불러오세요.':'카메라를 열 수 없어요. 사진을 불러와 함께 찍을 수 있어요.')}
 }
 el('camera').onclick=()=>startCamera(facing);el('flip').onclick=()=>startCamera(facing==='user'?'environment':'user');
 el('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;e.target.value='';
  const id=++sequence,img=new Image(),url=URL.createObjectURL(f);
- try{img.src=url;await img.decode();if(id!==sequence)return;stop();photo=img;mode='photo';draw();notice('치이카와를 끌어서 놓고 촬영하세요.')}
+ try{img.src=url;await img.decode();if(id!==sequence)return;stop();photo=img;mode='photo';draw();notice('캐릭터를 끌어 위치를 정하세요.')}
  catch{notice('사진을 열 수 없어요. 다른 사진을 선택해 주세요.')}finally{URL.revokeObjectURL(url)}};
 function updateSize(v){size=Math.min(.76,Math.max(.08,v));el('scale').value=Math.round(size*100);constrain();draw()}
 el('scale').oninput=e=>updateSize(+e.target.value/100);
 function pos(e){const b=canvas.getBoundingClientRect();return {x:(e.clientX-b.left)/b.width,y:(e.clientY-b.top)/b.height}}
 function span(a,b){return Math.hypot((a.x-b.x)*canvas.width,(a.y-b.y)*canvas.height)}
-function resetGesture(){const [a,b]=points.values();gesture=a?{a:{...a},c:{...center},s:size,d:b?span(a,b):0}:null}
+function resetGesture(){const [a,b]=points.values();gesture=a?{a:{...a},c:{...center},zoom:cameraZoom,d:b?span(a,b):0}:null}
 canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);points.set(e.pointerId,pos(e));resetGesture()};
 canvas.onpointermove=e=>{if(!points.has(e.pointerId))return;points.set(e.pointerId,pos(e));const [a,b]=points.values();
+ if(b){if(mode==="camera"&&gesture.d>0){cameraZoom=Math.max(1,Math.min(5,gesture.zoom*span(a,b)/gesture.d));draw()}return}
  center={x:gesture.c.x+a.x-gesture.a.x,y:gesture.c.y+a.y-gesture.a.y};
- if(b&&gesture.d>0)updateSize(gesture.s*span(a,b)/gesture.d);else{constrain();draw()}};
+ constrain();draw()};
 canvas.onpointerup=canvas.onpointercancel=e=>{points.delete(e.pointerId);resetGesture()};
 function preview(blob){
  const movie=blob.type.startsWith('video/');
