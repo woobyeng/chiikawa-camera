@@ -7,11 +7,13 @@
 </style>
 <main><header><h1>치이카와 사진관</h1><button id="camera">카메라 켜기</button></header>
 <div id="frame"><canvas id="scene" aria-label="치이카와를 드래그해서 위치를 옮기는 촬영 화면"></canvas></div>
+<div class="bar"><button id="dimension" aria-pressed="false">3D로 보기</button><button id="motion" hidden aria-pressed="false">손 흔들기</button><label for="angle" id="angleLabel" hidden>회전</label><input type="range" id="angle" min="-180" max="180" value="0" hidden style="width:min(22vw,140px)"></div>
 <div class="bar"><label for="scale">캐릭터 크기</label><input id="scale" type="range" min="8" max="76" value="36"></div>
 <p id="notice" role="status">카메라를 켜거나 사진을 불러오세요.</p>
 <footer><label class="pick" for="file">사진 불러오기</label><input id="file" type="file" accept="image/*"><button id="shutter" aria-label="치이카와와 사진 찍기" disabled></button><button id="flip" disabled>카메라 전환</button></footer></main>
 <video id="video" autoplay muted playsinline></video>
 <dialog id="result"><img id="shot" alt="치이카와와 함께 찍은 사진"><div class="actions"><button id="back">돌아가기</button><button class="save" id="save">사진 저장</button></div><p id="saveStatus" role="status"></p></dialog>
+<script src="character3d.js"></script>
 <script>
 'use strict';
 const el=id=>document.getElementById(id);
@@ -32,6 +34,24 @@ function constrain(){
  center.x=Math.min(1-r.w/(2*w),Math.max(r.w/(2*w),center.x));
  center.y=Math.min(1-r.h/(2*h),Math.max(r.h/(2*h),center.y));
 }
+let renderer=null, three=false, moving=false, motionTime=0, motionStart=0, photoRaf=0;
+function tickPhoto(){cancelAnimationFrame(photoRaf);if(three&&moving&&mode!=='camera'&&!document.hidden){draw();photoRaf=requestAnimationFrame(tickPhoto)}}
+el('dimension').onclick=async()=>{
+ const button=el('dimension');button.disabled=true;
+ try{
+  if(!three&&!renderer){notice('3D 치이카와를 불러오는 중이에요.');renderer=await loadCharacter3D()}
+  three=!three;button.textContent=three?'2D로 보기':'3D로 보기';button.setAttribute('aria-pressed',String(three));
+  for(const id of ['angle','angleLabel','motion'])el(id).hidden=!three;
+  notice(three?'치이카와를 끌어 놓고 회전으로 방향을 맞추세요.':'치이카와를 끌어서 놓고 촬영하세요.');
+  draw();tickPhoto()
+ }catch(e){notice('3D를 열 수 없어요. 2D로 촬영하거나 다시 시도해 주세요.')}
+ finally{button.disabled=false}
+};
+el('angle').oninput=()=>draw();
+el('motion').onclick=()=>{
+ if(moving)motionTime+=performance.now()-motionStart;else motionStart=performance.now();
+ moving=!moving;el('motion').textContent=moving?'동작 멈추기':'손 흔들기';el('motion').setAttribute('aria-pressed',String(moving));draw();tickPhoto()
+};
 function draw(){
  const {w,h}=dimensions();if(!w||!h)return;
  const src=mode==='camera'?video:photo;
@@ -39,7 +59,10 @@ function draw(){
  ctx.fillStyle='#66545e';ctx.fillRect(0,0,w,h);
  if(iw&&ih){const z=Math.max(w/iw,h/ih);ctx.save();if(mode==='camera'&&mirrored){ctx.translate(w,0);ctx.scale(-1,1)}
  ctx.drawImage(src,(w-iw*z)/2,(h-ih*z)/2,iw*z,ih*z);ctx.restore()}
- if(sticker.naturalWidth){const r=stickerRect(w,h);ctx.drawImage(sticker,r.x,r.y,r.w,r.h)}
+ if(sticker.naturalWidth){const r=stickerRect(w,h);if(three){const time=motionTime+(moving?performance.now()-motionStart:0);
+ const image=renderer(+el('angle').value,Math.floor(time*.03)%38);
+ const side=r.h*1.075;ctx.drawImage(image,r.x+(r.w-side)/2,r.y+(r.h-side)/2,side,side)}
+ else ctx.drawImage(sticker,r.x,r.y,r.w,r.h)}
  el('shutter').disabled=!(iw&&ih&&sticker.naturalWidth);
 }
 function resize(){const box=canvas.getBoundingClientRect();if(!box.width||!box.height)return;
@@ -65,7 +88,7 @@ async function startCamera(next){
 el('camera').onclick=()=>startCamera(facing);el('flip').onclick=()=>startCamera(facing==='user'?'environment':'user');
 el('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;e.target.value='';
  const id=++sequence,img=new Image(),url=URL.createObjectURL(f);
- try{img.src=url;await img.decode();if(id!==sequence)return;stop();photo=img;mode='photo';draw();notice('치이카와를 끌어서 놓고 촬영하세요.')}
+ try{img.src=url;await img.decode();if(id!==sequence)return;stop();photo=img;mode='photo';draw();tickPhoto();notice('치이카와를 끌어서 놓고 촬영하세요.')}
  catch{notice('사진을 열 수 없어요. 다른 사진을 선택해 주세요.')}finally{URL.revokeObjectURL(url)}};
 function updateSize(v){size=Math.min(.76,Math.max(.08,v));el('scale').value=Math.round(size*100);constrain();draw()}
 el('scale').oninput=e=>updateSize(+e.target.value/100);
@@ -85,5 +108,5 @@ el('save').onclick=async()=>{if(!shotBlob)return;const file=new File([shotBlob],
  else if(navigator.canShare?.({files:[file]})){await navigator.share({files:[file]})}
  else{const a=document.createElement('a');a.href=shotURL;a.download=file.name;a.click();el('saveStatus').textContent='이미지를 길게 눌러 저장할 수도 있어요.'}}
  catch(e){if(e.name!=='AbortError')el('saveStatus').textContent='위 이미지를 길게 눌러 저장해 주세요.'}};
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&stream){++sequence;stop();mode=photo?'photo':'empty';draw();notice('돌아오면 카메라를 다시 켜 주세요.')}});
+document.addEventListener('visibilitychange',()=>{tickPhoto();if(document.hidden&&stream){++sequence;stop();mode=photo?'photo':'empty';draw();notice('돌아오면 카메라를 다시 켜 주세요.')}});
 </script></html>
